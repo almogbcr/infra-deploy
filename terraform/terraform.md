@@ -54,6 +54,15 @@ application availability.
 Terraform creates the Secrets Manager resources without
 defining their secret values.
 
+The ALB controller and ESO receive AWS permissions through EKS Pod Identity
+associations for their Kubernetes service accounts. ESO can read only the
+Secrets Manager ARNs created for its cluster. Initial demo values are added
+by the deployment script after Terraform, keeping secret values out of state.
+
+The EKS API has private access enabled and public access limited to the
+configured administrator CIDR. The cluster creator receives bootstrap admin
+permissions. Namespace RBAC does not itself create AWS user access mappings.
+
 ## Add-ons Module
 
 The add-ons module uses the Terraform Helm Provider
