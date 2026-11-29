@@ -45,9 +45,15 @@ Leave the optional `ci_run_id` field empty for automatic release selection:
 | Staging | Release currently recorded in Development's Application on main |
 | Production | Release currently recorded in Staging's Application on main |
 
-Selection is handled by `scripts/select-release.py`. Development skips green
-CI runs that did not publish an image, and expired or wrong-attempt artifacts.
-The run summary displays the selected source, CI run ID and attempt.
+Selection runs in Bash with `gh` and `jq` directly inside the Promotion
+workflow. There is no external Python selector. Development skips green CI runs
+that did not publish an image, and expired or wrong-attempt artifacts.
+
+Before merging, review the selected release in the run summary and promotion PR:
+short commit version, image tag, immutable image digest and linked CI run/attempt.
+The PR title also includes the short commit version. There is no need to search
+for a run ID for normal promotion. Clicking Run prepares the proposal; merging
+the PR changes the selected environment's desired release.
 
 An explicit run ID remains available as an override. It uses that run's current
 attempt and still passes all release validation and environment order checks.

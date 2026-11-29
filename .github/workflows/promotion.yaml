@@ -28,6 +28,8 @@ jobs:
       source_revision: ${{ steps.release.outputs.source_revision }}
       image_repository: ${{ steps.release.outputs.image_repository }}
       image_digest: ${{ steps.release.outputs.image_digest }}
+      image_tag: ${{ steps.release.outputs.image_tag }}
+      short_revision: ${{ steps.release.outputs.short_revision }}
       ci_run_id: ${{ steps.resolve.outputs.ci_run_id }}
       ci_run_attempt: ${{ steps.resolve.outputs.ci_run_attempt }}
     steps:
@@ -58,7 +60,80 @@ jobs:
           TARGET_ENVIRONMENT: ${{ inputs.environment }}
           CI_RUN_ID: ${{ inputs.ci_run_id }}
           PREVIOUS_APPLICATION: ${{ steps.previous.outputs.result }}
-        run: python3 scripts/select-release.py
+        run: |
+          set -euo pipefail
+
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "Promotion must run from main." >&2
+            exit 1
+          fi
+
+          case "$TARGET_ENVIRONMENT" in
+            dev) release_source="Latest available successful CI release" ;;
+            staging) release_source="Current DEV release" ;;
+            production) release_source="Current Staging release" ;;
+            *) echo "Unknown target environment." >&2; exit 1 ;;
+          esac
+
+          if [[ -n "$CI_RUN_ID" ]]; then
+            [[ "$CI_RUN_ID" =~ ^[1-9][0-9]*$ ]] || {
+              echo "CI run ID must be a positive integer." >&2; exit 1;
+            }
+            run_attempt=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID" |
+              jq -er '.run_attempt')
+            release_source="Manual CI run override"
+          elif [[ "$TARGET_ENVIRONMENT" != "dev" ]]; then
+            CI_RUN_ID=$(jq -er '.metadata.annotations["release.infra-deploy/ci-run-id"] // empty' \
+              <<< "$PREVIOUS_APPLICATION") || {
+              echo "Previous environment has no CI run ID. Promote it first or provide an override." >&2
+              exit 1
+            }
+            run_attempt=$(jq -er '.metadata.annotations["release.infra-deploy/ci-run-attempt"] // empty' \
+              <<< "$PREVIOUS_APPLICATION") || {
+              echo "Previous environment has no CI attempt. Promote it first or provide an override." >&2
+              exit 1
+            }
+          else
+            page=1
+            while true; do
+              gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?branch=main&status=success&per_page=100&page=$page" \
+                > "$RUNNER_TEMP/candidate-runs.json"
+              count=$(jq '.workflow_runs | length' "$RUNNER_TEMP/candidate-runs.json")
+
+              while IFS=$'\t' read -r candidate attempt; do
+                artifacts=$(gh api --paginate --slurp \
+                  "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/artifacts?per_page=100")
+                if jq -e --arg name "release-$candidate-$attempt" \
+                  'any(.[].artifacts[]; .name == $name and .expired == false)' \
+                  <<< "$artifacts" > /dev/null; then
+                  CI_RUN_ID="$candidate"
+                  run_attempt="$attempt"
+                  break
+                fi
+              done < <(jq -r '
+                .workflow_runs[] |
+                select(.head_branch == "main" and .status == "completed" and
+                  .conclusion == "success" and (.event == "push" or .event == "workflow_dispatch")) |
+                [.id, .run_attempt] | @tsv
+              ' "$RUNNER_TEMP/candidate-runs.json")
+
+              [[ -n "$CI_RUN_ID" ]] && break
+              (( count < 100 )) && break
+              page=$((page + 1))
+            done
+          fi
+
+          if [[ ! "$CI_RUN_ID" =~ ^[1-9][0-9]*$ || ! "${run_attempt:-}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "No valid CI release was selected. Check the release record and available artifacts." >&2
+            exit 1
+          fi
+
+          {
+            echo "ci_run_id=$CI_RUN_ID"
+            echo "ci_run_attempt=$run_attempt"
+            echo "release_source=$release_source"
+          } >> "$GITHUB_OUTPUT"
+          echo "Selected CI run $CI_RUN_ID, attempt $run_attempt ($release_source)."
 
       - name: Validate CI run
         shell: bash
@@ -124,7 +199,7 @@ jobs:
             exit 1
           fi
 
-          jq -r '"source_revision=\(.sourceRevision)\nimage_repository=\(.imageRepository)\nimage_digest=\(.imageDigest)"' \
+          jq -r '"source_revision=\(.sourceRevision)\nimage_repository=\(.imageRepository)\nimage_digest=\(.imageDigest)\nimage_tag=\(.imageTag)\nshort_revision=\(.sourceRevision[0:7])"' \
             "$release_file" >> "$GITHUB_OUTPUT"
 
       - name: Verify published image
@@ -133,6 +208,32 @@ jobs:
           IMAGE_REPOSITORY: ${{ steps.release.outputs.image_repository }}
           IMAGE_DIGEST: ${{ steps.release.outputs.image_digest }}
         run: docker buildx imagetools inspect "$IMAGE_REPOSITORY@$IMAGE_DIGEST"
+
+      - name: Show selected release
+        shell: bash
+        env:
+          TARGET_ENVIRONMENT: ${{ inputs.environment }}
+          RELEASE_SOURCE: ${{ steps.resolve.outputs.release_source }}
+          SOURCE_REVISION: ${{ steps.release.outputs.source_revision }}
+          SHORT_REVISION: ${{ steps.release.outputs.short_revision }}
+          IMAGE_REPOSITORY: ${{ steps.release.outputs.image_repository }}
+          IMAGE_TAG: ${{ steps.release.outputs.image_tag }}
+          IMAGE_DIGEST: ${{ steps.release.outputs.image_digest }}
+          CI_RUN_ID: ${{ steps.resolve.outputs.ci_run_id }}
+          CI_RUN_ATTEMPT: ${{ steps.resolve.outputs.ci_run_attempt }}
+        run: |
+          {
+            printf '### Release proposed for %s\n\n' "$TARGET_ENVIRONMENT"
+            printf '| Field | Selected value |\n|---|---|\n'
+            printf '| Release source | %s |\n' "$RELEASE_SOURCE"
+            printf '| Version (commit) | [`%s`](https://github.com/%s/commit/%s) |\n' \
+              "$SHORT_REVISION" "$GITHUB_REPOSITORY" "$SOURCE_REVISION"
+            printf '| Image tag | `%s:%s` |\n' "$IMAGE_REPOSITORY" "$IMAGE_TAG"
+            printf '| Image digest | `%s` |\n' "$IMAGE_DIGEST"
+            printf '| CI build | [Run %s, attempt %s](https://github.com/%s/actions/runs/%s/attempts/%s) |\n' \
+              "$CI_RUN_ID" "$CI_RUN_ATTEMPT" "$GITHUB_REPOSITORY" "$CI_RUN_ID" "$CI_RUN_ATTEMPT"
+            printf '\nReview and merge the promotion PR to deploy this release.\n'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   promote:
     needs: validate
@@ -213,13 +314,18 @@ jobs:
           branch: promote-${{ inputs.environment }}-${{ github.run_id }}-${{ github.run_attempt }}
           add-paths: ${{ steps.update.outputs.result }}
           commit-message: "Promote ${{ inputs.environment }} to ${{ needs.validate.outputs.source_revision }}"
-          title: "Promote ${{ inputs.environment }} to ${{ needs.validate.outputs.source_revision }}"
+          title: "Promote ${{ inputs.environment }} to ${{ needs.validate.outputs.short_revision }}"
           body: |
-            Environment: ${{ inputs.environment }}
-            Configuration commit: ${{ needs.validate.outputs.source_revision }}
-            Image: ${{ needs.validate.outputs.image_repository }}@${{ needs.validate.outputs.image_digest }}
-            CI run: https://github.com/${{ github.repository }}/actions/runs/${{ needs.validate.outputs.ci_run_id }}
-            CI attempt: ${{ needs.validate.outputs.ci_run_attempt }}
+            Review the selected release before merging.
+
+            | Field | Selected value |
+            |---|---|
+            | Environment | ${{ inputs.environment }} |
+            | Version (commit) | `${{ needs.validate.outputs.short_revision }}` |
+            | Image tag | `${{ needs.validate.outputs.image_repository }}:${{ needs.validate.outputs.image_tag }}` |
+            | Image digest | `${{ needs.validate.outputs.image_digest }}` |
+            | Full configuration commit | ${{ needs.validate.outputs.source_revision }} |
+            | CI build | [Run ${{ needs.validate.outputs.ci_run_id }}, attempt ${{ needs.validate.outputs.ci_run_attempt }}](https://github.com/${{ github.repository }}/actions/runs/${{ needs.validate.outputs.ci_run_id }}/attempts/${{ needs.validate.outputs.ci_run_attempt }}) |
 
             Before merging, confirm the previous environment is healthy
             and its smoke tests passed.
