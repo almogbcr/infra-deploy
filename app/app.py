@@ -25,7 +25,7 @@ def status():
 
 @app.route("/version")
 def version():
-    return {"version": "5"}
+    return {"version": "6"}
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5050)
