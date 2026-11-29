@@ -24,7 +24,9 @@ allows the image repository `almogbcr/flask-app`.
 ## Promotion: DEV Automatically, Staging and Production Manually
 
 After a successful main CI build, Promotion automatically opens a DEV PR
-using that exact CI run and attempt. Review and merge it to deploy to DEV.
+using that exact CI run and attempt. It enables auto-merge for this PR:
+when the required checks pass, GitHub merges it and Argo CD updates DEV.
+No manual DEV promotion, workflow approval or PR merge is needed.
 A CI run without a release artifact (including promotion-only changes) is
 skipped, preventing a loop. A manual CI build on main also opens a DEV PR.
 
@@ -41,8 +43,9 @@ The workflow uses Bash, `gh` and `jq`; there is no external selection script.
 
 The workflow opens a PR changing only the selected Application. The PR and
 run summary show the version (short commit SHA), image tag and digest.
-Review the version, wait for required checks, then merge the PR. Argo CD applies
-the selected release. Running Promotion alone does not deploy it.
+DEV PRs merge automatically after required checks pass. For Staging and
+Production, review the version, wait for checks, then merge manually.
+Argo CD applies the selected release only after its PR is merged.
 
 After checking the environment, repeat for the next one. The image is reused
 without rebuilding.
@@ -60,27 +63,39 @@ If the previous environment has no record, promote it with this workflow first.
 
 The order check reads Git, not live cluster health. Verify Argo CD sync/health
 and the application before promoting further. Required checks and PR rules
-protect all of main. This solo project requires manual merge but no independent
-reviewer approval. Root Applications follow main; control-file edits therefore
+protect all of main. This solo project requires manual merge for Staging and Production but no
+independent reviewer approval. DEV uses auto-merge after required checks pass. Root Applications follow main; control-file edits therefore
 remain administrative changes that must be reviewed.
 
-## GitHub Settings
+## One-Time GitHub Settings
+
+1. Under **Settings -> General -> Pull Requests**, enable **Allow auto-merge**.
+2. Create a fine-grained personal access token owned by a user with write
+   access, limited to this repository. Grant **Contents: Read and write**
+   and **Pull requests: Read and write**. Set an expiration date.
+3. Add it as the repository Actions secret `PROMOTION_TOKEN` under
+   **Settings -> Secrets and variables -> Actions**. Never put the token
+   in Git or documentation. Renew this secret when the token expires.
+
+The token creates promotion branches and PRs so their normal PR checks run
+without the manual approval required for PRs created with `GITHUB_TOKEN`.
+Only DEV PRs receive auto-merge. Staging and Production still require manual
+merge. The token has no ruleset bypass; required checks still apply.
+A missing token or disabled auto-merge produces a clear workflow error.
 
 Keep the main ruleset enabled with pull requests required, `tests` and `helm`
 as required GitHub Actions checks, branches up to date before merge, and
 force pushes and branch deletion blocked. No bypass actor is needed.
-This solo assignment uses zero required approving reviews; merge is manual.
-The ruleset applies to main, including all environment promotion PRs.
+This solo assignment uses zero required approving reviews. Raising this count
+would also require reviewer approval for DEV, because the ruleset covers main.
+Keep default workflow permissions read-only.
 
-Under **Settings -> Actions -> General -> Workflow permissions**, allow
-GitHub Actions to create and approve pull requests. Keep default workflow
-permissions read-only; the promotion job explicitly requests write access.
-The workflow creates PRs but does not approve or merge them.
+If main advances while a promotion PR is open, GitHub may require its branch
+to be updated before checks can pass and auto-merge can complete. Resolve
+any conflict and rerun checks; never bypass the ruleset.
 
-PRs are created with `GITHUB_TOKEN`. GitHub may require approval for their
-CI runs. Open the PR's Actions run and approve it if prompted. If checks
-remain Expected and no run exists, close and reopen the PR to trigger CI.
-Do not remove required checks or add a ruleset bypass to work around this.
+Official references: [GitHub token workflow behavior](https://docs.github.com/en/actions/concepts/security/github_token),
+[auto-merge settings](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-auto-merge-for-pull-requests-in-your-repository).
 
 ## Rollback
 

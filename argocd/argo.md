@@ -36,8 +36,8 @@ as Helm parameters in the Application manifest.
 
 Root Applications track main and synchronize the child Application manifests.
 Promotion automatically opens a DEV Pull Request after a successful main CI
-build; Staging and Production promotions are manually triggered. Each PR
-updates the selected child's revision and image parameters. Chart and configuration changes on main
+build and auto-merges it after required checks pass. Staging and Production
+promotions and PR merges remain manual. Each PR updates the selected child's revision and image parameters. Chart and configuration changes on main
 reach an environment only after its pinned revision is updated.
 
 Each promoted Application records the CI run ID and attempt in
