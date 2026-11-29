@@ -10,7 +10,7 @@ import pytest
 
 WORKFLOW = Path(__file__).parents[1] / ".github/workflows/promotion.yaml"
 PREFIX = "repos/owner/repo/actions"
-RUNS = PREFIX + "/workflows/ci.yaml/runs?branch=main&status=success&per_page=100&page="
+RUNS = PREFIX + "/workflows/ci.yaml/runs?branch=main&status=success&per_page=100"
 
 
 def workflow_script(step):
@@ -38,7 +38,17 @@ def select(tmp_path):
     gh = binary / "gh"
     gh.write_text('''#!/usr/bin/env python3
 import json, os, sys
+from pathlib import Path
 args = sys.argv[1:]
+if args[:2] == ['run', 'download']:
+    assert args[2] == '200', args
+    assert args[args.index('--name') + 1] == 'release-200-1', args
+    destination = Path(args[args.index('--dir') + 1])
+    destination.mkdir()
+    (destination / 'release.json').write_text('{}')
+    with open(os.environ['MOCK_CALLS'], 'a') as calls:
+        calls.write('artifact downloaded\\n')
+    sys.exit(0)
 assert args[0] == 'api', args
 path = next(a for a in args[1:] if not a.startswith('--'))
 with open(os.environ['MOCK_CALLS'], 'a') as calls:
@@ -52,7 +62,7 @@ print(json.dumps(responses[path]))
 ''')
     gh.chmod(0o755)
 
-    def invoke(responses=None, target="dev", override="", previous=None, ref="refs/heads/main"):
+    def invoke(responses=None, target="dev", previous=None, ref="refs/heads/main", step="Select CI release"):
         responses_file = tmp_path / "responses.json"
         responses_file.write_text(json.dumps(responses or {}))
         output = tmp_path / "output"
@@ -60,12 +70,12 @@ print(json.dumps(responses[path]))
         env = dict(
             os.environ, PATH=str(binary) + os.pathsep + os.environ["PATH"],
             GITHUB_REF=ref, GITHUB_REPOSITORY="owner/repo", TARGET_ENVIRONMENT=target,
-            CI_RUN_ID=override, PREVIOUS_APPLICATION=json.dumps(previous or {}),
+            PREVIOUS_APPLICATION=json.dumps(previous or {}), CI_RUN_ID="200", CI_RUN_ATTEMPT="1",
             RUNNER_TEMP=str(tmp_path), GITHUB_OUTPUT=str(output),
             MOCK_RESPONSES=str(responses_file), MOCK_CALLS=str(calls),
         )
         result = subprocess.run(
-            ["bash", "-eo", "pipefail", "-c", workflow_script("Select CI release")],
+            ["bash", "-eo", "pipefail", "-c", workflow_script(step)],
             env=env, capture_output=True, text=True, timeout=10,
         )
         values = dict(line.split("=", 1) for line in output.read_text().splitlines()) if output.exists() else {}
@@ -76,7 +86,7 @@ print(json.dumps(responses[path]))
 
 def test_dev_skips_checks_without_release(select):
     result, values, _ = select({
-        RUNS + "1": {"workflow_runs": [run_record(300), run_record(200, run_attempt=2)]},
+        RUNS: {"workflow_runs": [run_record(300), run_record(200, run_attempt=2)]},
         PREFIX + "/runs/300/artifacts?per_page=100": [{"artifacts": []}],
         PREFIX + "/runs/200/artifacts?per_page=100": [{"artifacts": [{"name": "release-200-2", "expired": False}]}],
     })
@@ -91,7 +101,7 @@ def test_dev_skips_checks_without_release(select):
 ])
 def test_expired_or_wrong_attempt_is_not_selected(select, artifact):
     result, values, _ = select({
-        RUNS + "1": {"workflow_runs": [run_record()]},
+        RUNS: {"workflow_runs": [run_record()]},
         PREFIX + "/runs/200/artifacts?per_page=100": [{"artifacts": [artifact]}],
     })
     assert result.returncode != 0
@@ -103,7 +113,7 @@ def test_expired_or_wrong_attempt_is_not_selected(select, artifact):
     {"status": "in_progress"}, {"conclusion": "failure"},
 ])
 def test_ineligible_run_is_rejected(select, changes):
-    result, values, calls = select({RUNS + "1": {"workflow_runs": [run_record(**changes)]}})
+    result, values, calls = select({RUNS: {"workflow_runs": [run_record(**changes)]}})
     assert result.returncode != 0
     assert values == {}
     assert "/artifacts" not in calls
@@ -129,31 +139,15 @@ def test_missing_previous_record_does_not_fall_back_to_latest(select):
     assert calls == ""
 
 
-def test_manual_override_uses_current_attempt(select):
-    result, values, _ = select({PREFIX + "/runs/123": {"run_attempt": 3}}, target="staging", override="123")
-    assert result.returncode == 0, result.stderr
-    assert values["ci_run_attempt"] == "3"
-    assert values["release_source"] == "Manual CI run override"
-
-
-@pytest.mark.parametrize("override", ["../123", "123\nkey=value", "0", "-1"])
-def test_invalid_override_is_rejected_before_api_access(select, override):
-    result, values, calls = select(override=override)
-    assert result.returncode != 0
-    assert values == {}
-    assert calls == ""
-
-
 def test_api_error_does_not_select_another_release(select):
-    result, values, _ = select({RUNS + "1": None})
+    result, values, _ = select({RUNS: None})
     assert result.returncode != 0
     assert values == {}
 
 
-def test_run_and_artifact_pagination(select):
-    result, values, calls = select({
-        RUNS + "1": {"workflow_runs": [run_record(i, event="pull_request") for i in range(100)]},
-        RUNS + "2": {"workflow_runs": [run_record()]},
+def test_artifact_pagination(select):
+    result, values, _ = select({
+        RUNS: {"workflow_runs": [run_record()]},
         PREFIX + "/runs/200/artifacts?per_page=100": [
             {"artifacts": []},
             {"artifacts": [{"name": "release-200-1", "expired": False}]},
@@ -161,7 +155,6 @@ def test_run_and_artifact_pagination(select):
     })
     assert result.returncode == 0, result.stderr
     assert values["ci_run_id"] == "200"
-    assert "page=2" in calls
 
 
 def test_feature_branch_is_rejected_before_api_access(select):
@@ -207,7 +200,7 @@ def test_release_metadata_validation_and_visible_version(tmp_path, change):
         assert not output.exists()
 
 
-def test_summary_shows_selected_version_tag_digest_and_build(tmp_path):
+def test_summary_shows_selected_version_tag_and_digest(tmp_path):
     summary = tmp_path / "summary.md"
     env = dict(
         os.environ, TARGET_ENVIRONMENT="staging", RELEASE_SOURCE="Current DEV release",
@@ -222,6 +215,21 @@ def test_summary_shows_selected_version_tag_digest_and_build(tmp_path):
     )
     text = summary.read_text()
     for value in ["staging", "Current DEV release", "b" * 7,
-                  env["IMAGE_TAG"], env["IMAGE_DIGEST"], "Run 123, attempt 2"]:
+                  env["IMAGE_TAG"], env["IMAGE_DIGEST"]]:
         assert value in text
     assert "Review and merge" in text
+
+
+@pytest.mark.parametrize("changes", [
+    {}, {"conclusion": "failure"}, {"head_branch": "feature"},
+    {"path": ".github/workflows/other.yaml"}, {"event": "pull_request"},
+    {"status": "in_progress"},
+])
+def test_only_eligible_ci_attempt_downloads_metadata(select, changes):
+    run = run_record() | {"path": ".github/workflows/ci.yaml"} | changes
+    result, _, calls = select(
+        {PREFIX + "/runs/200/attempts/1": run},
+        step="Validate and download CI release",
+    )
+    assert (result.returncode == 0) == (not changes), result.stderr
+    assert ("artifact downloaded" in calls) == (not changes)
