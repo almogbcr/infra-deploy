@@ -107,8 +107,8 @@ The project uses one long-lived source branch, `main`, and two workflows:
   and publish an image to Docker Hub with release metadata.
 * **Promotion** - Runs manually with a target environment. Development selects
   the latest available successful CI release; Staging uses the current DEV
-  release, and Production uses the current Staging release. A CI run ID can
-  optionally be supplied. It opens a Pull Request updating only the selected
+  release, and Production uses the current Staging release. It opens a Pull
+  Request updating only the selected
   Argo CD Application.
 
 A release combines a Git commit containing the Helm chart and configuration

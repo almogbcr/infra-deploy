@@ -4,13 +4,13 @@ metadata:
   name: webapp-dev
   namespace: argocd
   annotations:
-    release.infra-deploy/ci-run-id: "46221081887"
+    release.infra-deploy/ci-run-id: "46224092261"
     release.infra-deploy/ci-run-attempt: "1"
 spec:
   project: default
   source:
     repoURL: https://github.com/almogbcr/infra-deploy.git
-    targetRevision: 87a1900f131db82cd31c9a1f1527799b369407c4
+    targetRevision: 6ad51235d5f0d24a88db44b6ac61657c4ff591f6
     path: helm/webapp
     helm:
       releaseName: webapp
@@ -21,7 +21,7 @@ spec:
           value: almogbcr/flask-app
           forceString: true
         - name: app.image.imageDigest
-          value: sha256:6781079d459dd576348ae10146ebeb3887d5080bcf0c77c28b2275934bf835cc
+          value: sha256:dfb77a93c2365e7890eaa6745adfd4de8994deaa7a388cc78d3f7d072238831e
           forceString: true
   destination:
     server: https://kubernetes.default.svc
