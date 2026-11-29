@@ -23,13 +23,27 @@ and unnecessary merge conflicts.
 ## CI: Build a Release
 
 CI runs on pull requests to main, pushes to main and manual dispatch.
-For changes containing any non-Markdown file, it runs Python tests/lint and
-renders the Helm chart for all environments. For Markdown-only changes,
-`tests` and `helm` report Skipped without installing tools or running tests.
-GitHub accepts these skipped job results for the existing required checks.
-The workflow itself still runs change detection, so checks do not stay Expected.
-If change detection fails, the required jobs fail rather than approving the PR.
-Manual CI dispatch always runs the checks.
+Each job runs only for files it actually checks:
+
+| Changed files | Python tests/lint | Helm lint/render |
+|---|---|---|
+| `app/**`, `tests/**` (except Markdown) | Run | Skip |
+| `scripts/select-release.py` | Run (imported by tests) | Skip |
+| `.github/workflows/promotion.yaml` | Run (workflow scripts are tested) | Skip |
+| `helm/webapp/**` (except Markdown) | Skip | Run |
+| `.github/workflows/ci.yaml` | Run | Run |
+| Markdown, Terraform, Terragrunt, Argo CD manifests, shell scripts, `.gitignore` | Skip | Skip |
+| Manual CI dispatch | Run | Run |
+
+Skipped jobs do not install tools or run tests. Their existing required-check
+names remain unchanged, so main protection does not wait indefinitely for a
+missing status. Change detection still runs; if it fails, required jobs fail.
+This is a scope map for Python and application Helm checks, not a claim that
+Terraform, shell scripts or Argo CD manifests have their own CI validators.
+
+Image building can proceed when an unrelated check is skipped, but never
+when a required relevant check fails. The release build filters below remain
+unchanged.
 
 After checks pass on main, changes under `app/`, `tests/`, `helm/webapp/` or
 `.github/workflows/ci.yaml` also build an image. Markdown-only changes and

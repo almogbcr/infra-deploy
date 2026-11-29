@@ -100,8 +100,9 @@ and destroyed when it is no longer needed to minimize costs.
 
 The project uses one long-lived source branch, `main`, and two workflows:
 
-* **CI** - Runs Python and Helm checks for non-Markdown changes in PRs and
-  pushes to main. Markdown-only changes skip these jobs after change detection.
+* **CI** - Runs Python checks for application/test changes and Helm checks
+  for chart changes. Unrelated files skip those jobs after change detection.
+  See the [file-to-check table](.github/CI-CD.MD#ci-build-a-release).
   Relevant changes on main, or a manual run on main, also build, smoke-test
   and publish an image to Docker Hub with release metadata.
 * **Promotion** - A successful main CI build automatically opens a DEV Pull

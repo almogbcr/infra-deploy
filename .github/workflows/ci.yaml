@@ -20,19 +20,29 @@ jobs:
       pull-requests: read
     outputs:
       release: ${{ steps.filter.outputs.release }}
-      checks: ${{ steps.filter.outputs.checks }}
+      python: ${{ steps.filter.outputs.python }}
+      helm: ${{ steps.filter.outputs.helm }}
     steps:
       - name: Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Detect release changes
+      - name: Detect changed files
         id: filter
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
           base: ${{ github.ref }}
           predicate-quantifier: some-with-excludes
           filters: |
-            checks:
-              - '**'
+            python:
+              - 'app/**'
+              - 'tests/**'
+              - 'scripts/select-release.py'
+              - '.github/workflows/ci.yaml'
+              - '.github/workflows/promotion.yaml'
+              - '!**/*.MD'
+              - '!**/*.md'
+            helm:
+              - 'helm/webapp/**'
+              - '.github/workflows/ci.yaml'
               - '!**/*.MD'
               - '!**/*.md'
             release:
@@ -47,7 +57,7 @@ jobs:
     if: >-
       always() && !cancelled() &&
       (needs.changes.result != 'success' ||
-       github.event_name == 'workflow_dispatch' || needs.changes.outputs.checks == 'true')
+       github.event_name == 'workflow_dispatch' || needs.changes.outputs.python == 'true')
     runs-on: ubuntu-24.04
     steps:
       - name: Require successful change detection
@@ -72,7 +82,7 @@ jobs:
     if: >-
       always() && !cancelled() &&
       (needs.changes.result != 'success' ||
-       github.event_name == 'workflow_dispatch' || needs.changes.outputs.checks == 'true')
+       github.event_name == 'workflow_dispatch' || needs.changes.outputs.helm == 'true')
     runs-on: ubuntu-24.04
     steps:
       - name: Require successful change detection
@@ -111,6 +121,10 @@ jobs:
   build: 
     needs: [changes, tests, helm]
     if: >-
+      !cancelled() &&
+      needs.changes.result == 'success' &&
+      contains(fromJSON('["success", "skipped"]'), needs.tests.result) &&
+      contains(fromJSON('["success", "skipped"]'), needs.helm.result) &&
       github.ref == 'refs/heads/main' &&
       (
         (github.event_name == 'push' && needs.changes.outputs.release == 'true') ||
