@@ -39,6 +39,12 @@ def select(tmp_path):
 import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
+if args[:2] == ['pr', 'merge']:
+    assert args == ['pr', 'merge', '42', '--repo', 'owner/repo',
+                    '--auto', '--squash', '--match-head-commit', 'b' * 40], args
+    with open(os.environ['MOCK_CALLS'], 'a') as calls:
+        calls.write('auto-merge requested\\n')
+    sys.exit(0)
 if args[:2] == ['run', 'download']:
     assert args[2] == '200', args
     assert args[args.index('--name') + 1] == 'release-200-1', args
@@ -61,7 +67,7 @@ print(json.dumps(responses[path]))
 ''')
     gh.chmod(0o755)
 
-    def invoke(responses=None, target="dev", previous=None, ref="refs/heads/main", step="Select CI release", event="workflow_run", trigger_id="200", trigger_attempt="1"):
+    def invoke(responses=None, target="dev", previous=None, ref="refs/heads/main", step="Select CI release", event="workflow_run", trigger_id="200", trigger_attempt="1", promotion_token=""):
         responses_file = tmp_path / "responses.json"
         responses_file.write_text(json.dumps(responses or {}))
         output = tmp_path / "output"
@@ -70,6 +76,7 @@ print(json.dumps(responses[path]))
             os.environ, PATH=str(binary) + os.pathsep + os.environ["PATH"],
             GITHUB_REF=ref, GITHUB_REPOSITORY="owner/repo", TARGET_ENVIRONMENT=target,
             GITHUB_EVENT_NAME=event, TRIGGER_RUN_ID=trigger_id, TRIGGER_RUN_ATTEMPT=trigger_attempt,
+            PROMOTION_TOKEN=promotion_token, PR_NUMBER="42", PR_HEAD_SHA="b" * 40,
             PREVIOUS_APPLICATION=json.dumps(previous or {}), CI_RUN_ID="200", CI_RUN_ATTEMPT="1",
             RUNNER_TEMP=str(tmp_path), GITHUB_OUTPUT=str(output),
             MOCK_RESPONSES=str(responses_file), MOCK_CALLS=str(calls),
@@ -193,10 +200,11 @@ def test_release_metadata_validation_and_visible_version(tmp_path, change):
         assert not output.exists()
 
 
-def test_summary_shows_selected_version_tag_and_digest(tmp_path):
+@pytest.mark.parametrize("target", ["dev", "staging", "production"])
+def test_summary_shows_selected_version_tag_and_digest(tmp_path, target):
     summary = tmp_path / "summary.md"
     env = dict(
-        os.environ, TARGET_ENVIRONMENT="staging", RELEASE_SOURCE="Current DEV release",
+        os.environ, TARGET_ENVIRONMENT=target, RELEASE_SOURCE="Current DEV release",
         SOURCE_REVISION="b" * 40, SHORT_REVISION="b" * 7,
         IMAGE_REPOSITORY="almogbcr/flask-app", IMAGE_TAG="b" * 40 + "-123-2",
         IMAGE_DIGEST="sha256:" + "a" * 64, CI_RUN_ID="123", CI_RUN_ATTEMPT="2",
@@ -207,10 +215,11 @@ def test_summary_shows_selected_version_tag_and_digest(tmp_path):
         env=env, capture_output=True, text=True, check=True,
     )
     text = summary.read_text()
-    for value in ["staging", "Current DEV release", "b" * 7,
+    for value in [target, "Current DEV release", "b" * 7,
                   env["IMAGE_TAG"], env["IMAGE_DIGEST"]]:
         assert value in text
-    assert "Review and merge" in text
+    assert ("Review and merge" in text) == (target != "dev")
+    assert ("DEV deploys automatically" in text) == (target == "dev")
 
 
 @pytest.mark.parametrize("changes", [
@@ -226,3 +235,33 @@ def test_only_eligible_ci_attempt_downloads_metadata(select, changes):
     )
     assert (result.returncode == 0) == (not changes), result.stderr
     assert ("artifact downloaded" in calls) == (not changes)
+
+
+@pytest.mark.parametrize("target", ["dev", "staging", "production"])
+def test_missing_promotion_token_fails_before_api_access(select, target):
+    result, _, calls = select(target=target, step="Check automation settings")
+    assert result.returncode != 0
+    assert "PROMOTION_TOKEN" in result.stderr
+    assert calls == ""
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_dev_requires_repository_auto_merge(select, enabled):
+    result, _, _ = select(
+        {"repos/owner/repo": enabled}, step="Check automation settings",
+        promotion_token="fake-test-token",
+    )
+    assert (result.returncode == 0) == enabled
+
+
+def test_staging_does_not_require_auto_merge(select):
+    result, _, calls = select(target="staging", step="Check automation settings",
+                              promotion_token="fake-test-token")
+    assert result.returncode == 0, result.stderr
+    assert calls == ""
+
+
+def test_dev_auto_merge_matches_exact_head_without_bypass(select):
+    result, _, calls = select(step="Auto-merge DEV promotion")
+    assert result.returncode == 0, result.stderr
+    assert "auto-merge requested" in calls

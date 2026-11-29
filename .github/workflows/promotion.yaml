@@ -184,7 +184,11 @@ jobs:
             printf '### Proposed release for %s\n\n' "$TARGET_ENVIRONMENT"
             printf 'Source: %s\n\nVersion (commit): `%s`\n\n' "$RELEASE_SOURCE" "$SHORT_REVISION"
             printf 'Image tag: `%s`\n\nDigest: `%s`\n\n' "$IMAGE_TAG" "$IMAGE_DIGEST"
-            printf 'Review and merge the promotion PR to deploy.\n'
+            if [[ "$TARGET_ENVIRONMENT" == "dev" ]]; then
+              printf 'DEV deploys automatically after the promotion PR checks pass.\n'
+            else
+              printf 'Review and merge the promotion PR to deploy.\n'
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
   promote:
@@ -203,6 +207,23 @@ jobs:
       CI_RUN_ID: ${{ needs.validate.outputs.ci_run_id }}
       CI_RUN_ATTEMPT: ${{ needs.validate.outputs.ci_run_attempt }}
     steps:
+      - name: Check automation settings
+        shell: bash
+        env:
+          PROMOTION_TOKEN: ${{ secrets.PROMOTION_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -z "$PROMOTION_TOKEN" ]]; then
+            echo "Add the PROMOTION_TOKEN Actions secret. See .github/CI-CD.MD." >&2
+            exit 1
+          fi
+          if [[ "$TARGET_ENVIRONMENT" == "dev" ]]; then
+            gh api "repos/$GITHUB_REPOSITORY" --jq '.allow_auto_merge' | grep -qx true || {
+              echo "Enable Settings > General > Pull Requests > Allow auto-merge." >&2
+              exit 1
+            }
+          fi
+
       - name: Checkout main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -259,8 +280,10 @@ jobs:
             echo "$application"
 
       - name: Create promotion pull request
+        id: pull-request
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
+          token: ${{ secrets.PROMOTION_TOKEN }}
           base: main
           branch: promote-${{ env.TARGET_ENVIRONMENT }}-${{ github.run_id }}-${{ github.run_attempt }}
           add-paths: ${{ steps.update.outputs.result }}
@@ -278,5 +301,17 @@ jobs:
             | Full configuration commit | ${{ needs.validate.outputs.source_revision }} |
             | CI build | [Run ${{ needs.validate.outputs.ci_run_id }}, attempt ${{ needs.validate.outputs.ci_run_attempt }}](https://github.com/${{ github.repository }}/actions/runs/${{ needs.validate.outputs.ci_run_id }}/attempts/${{ needs.validate.outputs.ci_run_attempt }}) |
 
-            Before merging, confirm the previous environment is healthy
-            and its smoke tests passed.
+            DEV merges automatically after required checks pass.
+            For Staging and Production, check the previous environment's health
+            and smoke tests, then merge manually.
+
+      - name: Auto-merge DEV promotion
+        if: env.TARGET_ENVIRONMENT == 'dev' && steps.pull-request.outputs.pull-request-number != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.PROMOTION_TOKEN }}
+          PR_NUMBER: ${{ steps.pull-request.outputs.pull-request-number }}
+          PR_HEAD_SHA: ${{ steps.pull-request.outputs.pull-request-head-sha }}
+        run: |
+          gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+            --auto --squash --match-head-commit "$PR_HEAD_SHA"
