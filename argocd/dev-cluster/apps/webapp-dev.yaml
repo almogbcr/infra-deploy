@@ -7,7 +7,7 @@ spec:
   project: default
   source:
     repoURL: https://github.com/almogbcr/infra-deploy.git
-    targetRevision: c456fe3f596391107bd344640b8c32f8746275b0
+    targetRevision: 87a1900f131db82cd31c9a1f1527799b369407c4
     path: helm/webapp
     helm:
       releaseName: webapp
@@ -18,7 +18,7 @@ spec:
           value: almogbcr/flask-app
           forceString: true
         - name: app.image.imageDigest
-          value: sha256:ba0190596b1426c0f108b147963f2fbbdd96c8475c86f35038bb59f6d60ae50f
+          value: sha256:6781079d459dd576348ae10146ebeb3887d5080bcf0c77c28b2275934bf835cc
           forceString: true
   destination:
     server: https://kubernetes.default.svc
