@@ -3,10 +3,33 @@
 The project has one long-lived source branch, `main`, and two workflows:
 **CI** and **Promotion**.
 
+## Daily Use
+
+1. Start a temporary feature branch from current main and make your changes.
+2. Commit and push the branch. On GitHub, select **Compare & pull request**
+   and create a PR to main. This first PR is not created automatically.
+3. Wait for `tests` and `helm`, then select **Squash and merge**.
+4. For a release change, CI builds the image and DEV updates automatically.
+   Check DEV in Argo CD and verify the application.
+5. To release further, run **Actions -> Promotion -> Run workflow**, select
+   Staging or Production and manually merge the resulting PR after checks.
+
+GitHub can remove merged remote branches with **Settings -> General ->
+Pull Requests -> Automatically delete head branches**. Local branches are
+separate. For the next change, create a fresh branch from updated main rather
+than continuing an old squash-merged branch; this avoids duplicate history
+and unnecessary merge conflicts.
+
 ## CI: Build a Release
 
 CI runs on pull requests to main, pushes to main and manual dispatch.
-It runs Python tests/lint and renders the Helm chart for all environments.
+For changes containing any non-Markdown file, it runs Python tests/lint and
+renders the Helm chart for all environments. For Markdown-only changes,
+`tests` and `helm` report Skipped without installing tools or running tests.
+GitHub accepts these skipped job results for the existing required checks.
+The workflow itself still runs change detection, so checks do not stay Expected.
+If change detection fails, the required jobs fail rather than approving the PR.
+Manual CI dispatch always runs the checks.
 
 After checks pass on main, changes under `app/`, `tests/`, `helm/webapp/` or
 `.github/workflows/ci.yaml` also build an image. Markdown-only changes and
@@ -17,9 +40,9 @@ to Docker Hub. Its tag contains the source SHA, CI run ID and attempt.
 A `release.json` artifact records the source revision and image digest.
 Artifacts are retained for 90 days.
 
-Required settings: repository variable `DOCKERHUB_USERNAME`, Actions secret
-`DOCKERHUB_TOKEN`, and permission for Actions to create PRs. Promotion currently
-allows the image repository `almogbcr/flask-app`.
+Required settings: repository variable `DOCKERHUB_USERNAME`, Actions secrets
+`DOCKERHUB_TOKEN` and `PROMOTION_TOKEN`, and repository auto-merge enabled.
+Promotion currently allows the image repository `almogbcr/flask-app`.
 
 ## Promotion: DEV Automatically, Staging and Production Manually
 
@@ -63,9 +86,10 @@ If the previous environment has no record, promote it with this workflow first.
 
 The order check reads Git, not live cluster health. Verify Argo CD sync/health
 and the application before promoting further. Required checks and PR rules
-protect all of main. This solo project requires manual merge for Staging and Production but no
-independent reviewer approval. DEV uses auto-merge after required checks pass. Root Applications follow main; control-file edits therefore
-remain administrative changes that must be reviewed.
+protect all of main. This solo project requires manual merge for Staging and
+Production but no independent reviewer approval. DEV uses auto-merge after
+required checks pass. Root Applications follow main; control-file edits
+therefore remain administrative changes that must be reviewed.
 
 ## One-Time GitHub Settings
 

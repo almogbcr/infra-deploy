@@ -74,11 +74,9 @@ flowchart TD
 
 ## Infrastructure Sizing
 
-The project was deployed using the AWS Free Tier plan,
-with cost and resource limitations taken into consideration.
-
-Infrastructure costs are covered by AWS Free Tier credits.
-Additional charges may apply when using a paid AWS account.
+The infrastructure uses demonstration sizing to limit resource usage.
+EKS, load balancers, NAT gateways and other resources can incur charges;
+account credits do not make the infrastructure inherently free.
 
 | Cluster | Instance Type | Worker Nodes | vCPU per Node | RAM per Node |
 |---------|---------------|--------------|---------------|--------------|
@@ -102,7 +100,8 @@ and destroyed when it is no longer needed to minimize costs.
 
 The project uses one long-lived source branch, `main`, and two workflows:
 
-* **CI** - Runs Python and Helm checks for pull requests and pushes to main.
+* **CI** - Runs Python and Helm checks for non-Markdown changes in PRs and
+  pushes to main. Markdown-only changes skip these jobs after change detection.
   Relevant changes on main, or a manual run on main, also build, smoke-test
   and publish an image to Docker Hub with release metadata.
 * **Promotion** - A successful main CI build automatically opens a DEV Pull
@@ -132,6 +131,45 @@ See [CI/CD](.github/CI-CD.MD) for promotion and rollback instructions.
 
 The infrastructure is provisioned using Terraform and Terragrunt.
 
+### Prerequisites
+
+Run commands from the repository root on a machine with:
+
+* Git, Bash, curl, AWS CLI, Terraform, Terragrunt and kubectl.
+* Terraform with S3 `use_lockfile` support and Terragrunt supporting
+  `backend bootstrap` and `run --all`.
+* AWS credentials with permission to provision the VPC, EKS, IAM, S3,
+  Secrets Manager and related resources in `eu-north-1`.
+* Network access to AWS APIs, GitHub, Helm repositories and Docker Hub.
+* Helm, Docker, Python, pytest and Ruff for local application/chart tests.
+* GitHub CLI (`gh`) if opening pull requests from the terminal.
+
+The deployment scripts use the current AWS identity, configure region
+`eu-north-1`, detect the machine's public IP for EKS API access, and derive
+the state bucket name as `infra-deploy-state-<account-id>-eu-north-1`.
+Review the account and the inputs under `terragrunt/dev` and `terragrunt/prod`
+before running them. A changed public IP may require updating the EKS API
+allowlist before Kubernetes commands work again.
+
+### Set Up and Run
+
+```bash
+git clone https://github.com/almogbcr/infra-deploy.git
+cd infra-deploy
+aws sts get-caller-identity
+bash scripts/deploy.sh
+```
+
+The deploy script creates both clusters and their add-ons after confirmation
+with `DEPLOY`. It initializes missing demo secret values outside Terraform,
+applies the root Applications and waits for the three child Applications.
+It deploys the revisions already recorded in Git; it does not build an image.
+The referenced Git commits and Docker Hub digests must remain available.
+
+Set up the GitHub variables, secrets and auto-merge settings described in
+[CI/CD](.github/CI-CD.MD#one-time-github-settings) before using the pipeline.
+No AWS credentials are needed by the GitHub image/promotion workflows.
+
 The deployment process includes:
 
 * Provisioning AWS networking and EKS clusters.
@@ -142,6 +180,50 @@ The deployment process includes:
 
 Infrastructure cleanup is managed through Terragrunt,
 followed by AWS resource verification.
+
+Run [the verification checklist](tests/README.md) after deployment. Use
+[the scripts guide](scripts/script.md) for cleanup; `destroy.sh` removes
+both clusters and their application namespaces after `DESTROY` confirmation.
+
+## Design Decisions and Demo Limitations
+
+* Terraform modules are reused through Terragrunt. DEV and Staging share a
+  cluster to reduce resource usage; Production has its own cluster and VPC.
+* DEV and Staging use internal ALBs. HTTP access requires a network path into
+  their VPC, or a temporary local port-forward for testing.
+* Application secrets are read through ESO using EKS Pod Identity. Its IAM
+  policy is limited to the secrets configured for that cluster. Terraform
+  creates secret metadata, not secret values. The deploy script's initial
+  values are predictable demo placeholders, not production credentials.
+* DEV has one worker node and each VPC has one NAT gateway. Production uses
+  two workers and two application replicas, but this is not a full HA setup.
+  HPA, PodDisruptionBudget and automated application rollback are not configured.
+* Application TLS is documented below but not enabled. Argo CD management
+  access uses local HTTPS port-forwarding rather than a public Ingress.
+* All Argo CD Applications use the default AppProject. Root Applications
+  follow main, so administrative changes to roots or child definitions must
+  be reviewed. Release pinning does not restrict an administrator's access.
+* Forward promotion checks the preceding environment's Git release, not live
+  health. Check the application before promoting to Staging or Production.
+* Release metadata artifacts expire after 90 days, and `PROMOTION_TOKEN`
+  needs renewal before its expiration. Keep source revisions and registry
+  images for rollback. Secret environment-variable changes need a Pod restart.
+* Cleanup retains the S3 state bucket. Application secrets have a zero-day
+  deletion recovery window in this demo. Cleanup verification can also report
+  unrelated resources in the AWS region.
+
+## Assessment Coverage
+
+| Requirement | Implementation and documentation |
+|---|---|
+| Modular Terraform/Terragrunt and two EKS clusters | [Terraform](terraform/terraform.md), [Terragrunt](terragrunt/terragrunt.md) |
+| Argo CD, App of Apps and access control | [Argo CD](argocd/argo.md), cluster Helm values in `argocd/` |
+| ALB routing and TLS strategy | [Helm](helm/webapp/helm.md#ingress-configuration), TLS strategy below |
+| ESO and working ExternalSecret | [Helm](helm/webapp/helm.md#external-secrets), [verification](tests/README.md) |
+| Namespace isolation, quotas, NetworkPolicy and RBAC | Environment values under `helm/webapp/`, [verification](tests/README.md) |
+| Image test/build/publish and dev-to-production promotion | [CI/CD](.github/CI-CD.MD) |
+| Generic chart and environment overrides | [Helm](helm/webapp/helm.md) |
+| Git rollback and cleanup | [CI/CD rollback](.github/CI-CD.MD#rollback), [scripts](scripts/script.md) |
 
 
 ## TLS Strategy
@@ -163,3 +245,4 @@ See [Helm](helm/webapp/helm.md#tls-termination-strategy) for the planned setup.
 | Terraform | [README](terraform/terraform.md) |
 | Terragrunt | [README](terragrunt/terragrunt.md) |
 | Deployment Scripts | [README](scripts/script.md) |
+| Tests and Verification | [README](tests/README.md) |
