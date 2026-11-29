@@ -1,108 +1,71 @@
 # CI/CD
 
-The project uses `main` as its long-lived source branch and two workflows:
-`CI` and `Promotion`. The Development environment remains a namespace in the
-DEV cluster; it does not require a separate Git branch.
+The project has one long-lived source branch, `main`, and two workflows:
+**CI** and **Promotion**.
 
-## CI
+## CI: Build a Release
 
-CI runs on pull requests targeting main, pushes to main and manual dispatch.
+CI runs on pull requests to main, pushes to main and manual dispatch.
+It runs Python tests/lint and renders the Helm chart for all environments.
 
-* **changes** detects release-related changes, excluding Markdown files.
-* **tests** runs Ruff and Pytest for the application.
-* **helm** lints and renders the chart for all three environments.
-* **build** builds and publishes an image after the checks pass, for eligible
-  pushes to main or a manual run on main.
+After checks pass on main, changes under `app/`, `tests/`, `helm/webapp/` or
+`.github/workflows/ci.yaml` also build an image. Markdown-only changes and
+promotion PRs do not rebuild it. A manual CI run on main always builds.
 
-The release paths are `app/**`, `tests/**`, `helm/webapp/**` and
-`.github/workflows/ci.yaml`. A push changing only Argo CD release pointers or
-documentation runs checks without building another image. Pull request runs
-do not publish images.
+The build starts the container and checks `/health`, then publishes the image
+to Docker Hub. Its tag contains the source SHA, CI run ID and attempt.
+A `release.json` artifact records the source revision and image digest.
+Artifacts are retained for 90 days.
 
-The build job starts the built container and checks `/health` before pushing
-it to Docker Hub. Image tags contain the full source SHA, run ID and attempt.
-The job reads the registry digest and uploads `release.json` as the artifact
-`release-<run ID>-<attempt>`, retained for 90 days.
+Required settings: repository variable `DOCKERHUB_USERNAME`, Actions secret
+`DOCKERHUB_TOKEN`, and permission for Actions to create PRs. Promotion currently
+allows the image repository `almogbcr/flask-app`.
 
-Release metadata records the source revision, image repository, digest, tag,
-run ID and attempt. Deployment uses the digest rather than the tag.
+## Promotion: Choose an Environment
 
-Required repository configuration:
+Open **Actions -> Promotion -> Run workflow**, select `main` and an environment.
+There is no run ID to look up or enter.
 
-* Variable `DOCKERHUB_USERNAME` and secret `DOCKERHUB_TOKEN`.
-* Permission for GitHub Actions to create pull requests.
-* The allowed image repository in Promotion currently is `almogbcr/flask-app`.
-  Update that setting alongside the Docker Hub configuration if moving images.
-
-## Promotion
-
-Run **Promotion** from main using **Run workflow** and select the environment.
-Leave the optional `ci_run_id` field empty for automatic release selection:
-
-| Target | Automatic source |
+| Target | Selected release |
 |---|---|
-| Development | Most recent successful main CI run with an available release artifact |
-| Staging | Release currently recorded in Development's Application on main |
-| Production | Release currently recorded in Staging's Application on main |
+| Development | Latest successful CI run with an available release artifact |
+| Staging | Release currently recorded in Development on main |
+| Production | Release currently recorded in Staging on main |
 
-Selection is handled by `scripts/select-release.py`. Development skips green
-CI runs that did not publish an image, and expired or wrong-attempt artifacts.
-The run summary displays the selected source, CI run ID and attempt.
+The workflow uses Bash, `gh` and `jq`; there is no external selection script.
+For Development it searches the latest 100 successful main CI runs, skipping
+runs without a release artifact. If none qualifies, run CI manually on main.
 
-An explicit run ID remains available as an override. It uses that run's current
-attempt and still passes all release validation and environment order checks.
-It cannot promote a different release directly past the previous environment.
+The workflow opens a PR changing only the selected Application. The PR and
+run summary show the version (short commit SHA), image tag and digest.
+Review the version, wait for required checks, then merge the PR. Argo CD applies
+the selected release. Running Promotion alone does not deploy it.
 
-The workflow validates that the run belongs to this repository's CI workflow,
-ran on main through a push or manual dispatch, and completed successfully.
-It checks the metadata against the run and allowed image repository and
-verifies that the image digest exists in the registry.
+After checking the environment, repeat for the next one. The image is reused
+without rebuilding.
 
-It then opens a PR changing only the selected Application's:
+## Checks Kept in the Workflow
 
-* `spec.source.targetRevision` to the release's full source commit SHA.
-* `app.image.imageRepo` and `app.image.imageDigest` Helm parameters.
+* The source is a successful main CI run, including its exact run attempt.
+* Release metadata matches that run and the allowed image repository.
+* The digest exists in the registry.
+* Staging/Production match the preceding environment's source commit and image.
 
-It also records two annotations on the selected Application:
-`release.infra-deploy/ci-run-id` and `release.infra-deploy/ci-run-attempt`.
-The next environment uses these to find the exact original CI attempt, even
-if that CI run was rerun later. The metadata artifact must still be available.
-If annotations are missing, promote the previous environment with this workflow
-or use an explicit run ID; the workflow does not guess another release.
+Each Application pins its chart/configuration commit and image digest together.
+Two annotations record the CI run ID and attempt for the next promotion.
+If the previous environment has no record, promote it with this workflow first.
 
-The release combines the image with the Helm chart and configuration from
-the tested commit. Promotion does not rebuild the image or merge the PR.
-
-## Promotion Order and Approval
-
-Promote Development first, then Staging, then Production. Staging requires
-the same revision, repository and digest in Development's Application;
-Production requires the same combination in Staging's Application. This is
-checked again against main immediately before preparing the PR, so a changed
-source environment cannot silently substitute a different release.
-
-These checks compare desired state in Git. They do not verify Argo CD sync
-status, rollout health or live smoke tests. Check those before merging the
-next environment's promotion PR.
-
-Production promotion requires manually running the workflow and merging its
-PR. Mandatory independent reviewer approval must be configured through GitHub
-repository rules; workflow YAML alone does not enforce it. Protect workflow
-and Argo CD control files as well, because direct edits can bypass promotion.
-
-Each child Application is pinned to a commit. Root Applications follow main
-to pick up merged Application changes, so editing chart templates on main
-does not update every environment automatically.
+The order check reads Git, not live cluster health. Verify Argo CD sync/health
+and the application before promoting further. Required checks and PR rules
+protect all of main. This solo project requires manual merge but no independent
+reviewer approval. Root Applications follow main; control-file edits therefore
+remain administrative changes that must be reviewed.
 
 ## Rollback
 
-1. Find the affected Application's last known-good release in Git history.
-2. Open a PR restoring its revision, image repository, digest and CI run
-   annotations together.
-3. Review and merge the PR; Argo CD synchronizes the restored release.
-4. Verify sync status, rollout health and application behavior.
+Open a PR restoring the affected Application's previous source revision, image
+repository/digest and CI annotations together. Review and merge it, then verify
+the restored application. Keep the source commits and registry images available.
 
-The normal promotion workflow enforces forward environment order. A rollback
-PR restores a previous release directly and should receive the same review
-as other production changes. Retain the referenced Git commits and Docker Hub
-images; Git records release pointers even after CI artifacts expire.
+Rollback uses Git history directly; it does not need the forward-promotion
+workflow or an unexpired CI artifact. It does not undo external data changes.
