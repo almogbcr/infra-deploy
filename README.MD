@@ -105,11 +105,11 @@ The project uses one long-lived source branch, `main`, and two workflows:
 * **CI** - Runs Python and Helm checks for pull requests and pushes to main.
   Relevant changes on main, or a manual run on main, also build, smoke-test
   and publish an image to Docker Hub with release metadata.
-* **Promotion** - Runs manually with a target environment. Development selects
-  the latest available successful CI release; Staging uses the current DEV
-  release, and Production uses the current Staging release. It opens a Pull
-  Request updating only the selected
-  Argo CD Application.
+* **Promotion** - A successful main CI build automatically opens a DEV Pull
+  Request for that exact release. Staging and Production are manually
+  triggered: Staging uses the current DEV release, and Production uses the
+  current Staging release. Each PR updates only the selected Argo CD
+  Application and requires manual merge.
 
 A release combines a Git commit containing the Helm chart and configuration
 with an immutable image digest. Promotion reuses that image across

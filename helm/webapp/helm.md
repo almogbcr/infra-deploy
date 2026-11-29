@@ -228,7 +228,7 @@ and configured separately for each environment.
 
 Development is used for testing new application versions.
 
-* Image digest and configuration revision are selected through a manual promotion PR.
+* A successful main CI build automatically opens a PR pinning the image digest and configuration revision; merge it to deploy.
 * DEBUG log level for easier troubleshooting.
 * Internal ALB for restricted application access.
 * Environment-specific secrets, resource quotas and network policies.
