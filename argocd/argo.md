@@ -39,6 +39,11 @@ The manual Promotion workflow updates a selected child's revision and image
 parameters through a Pull Request. Chart and configuration changes on main
 reach an environment only after its pinned revision is updated.
 
+Each promoted Application records the CI run ID and attempt in
+`release.infra-deploy/ci-run-id` and `release.infra-deploy/ci-run-attempt`
+annotations. These let Staging select the current DEV release and Production
+select the current Staging release without requiring manual run ID lookup.
+
 Root and child Application manifests are administrative configuration:
 changes to them can change what is deployed. Protect these paths and main
 through repository review rules. All Applications currently use the default
@@ -72,8 +77,8 @@ may produce a browser warning. No public management endpoint is created.
 ## Rollback
 
 Open a PR restoring the affected Application's previous `targetRevision`,
-`app.image.imageRepo` and `app.image.imageDigest` together. Merge it after
-review; automated synchronization applies the previous release.
+`app.image.imageRepo`, `app.image.imageDigest` and CI run annotations together.
+Merge it after review; automated synchronization applies the previous release.
 
 Keep the referenced Git commit and image digest available. Database or
 external-service changes, if introduced later, require their own rollback

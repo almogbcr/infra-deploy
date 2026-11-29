@@ -3,6 +3,9 @@ kind: Application
 metadata:
   name: webapp-production
   namespace: argocd
+  annotations:
+    release.infra-deploy/ci-run-id: "46180261077"
+    release.infra-deploy/ci-run-attempt: "1"
 spec:
   project: default
   source:

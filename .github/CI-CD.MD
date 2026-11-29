@@ -36,9 +36,22 @@ Required repository configuration:
 
 ## Promotion
 
-Run **Promotion** from main using **Run workflow**. Select `dev`, `staging`
-or `production`, and provide a successful CI run ID that produced a release
-artifact.
+Run **Promotion** from main using **Run workflow** and select the environment.
+Leave the optional `ci_run_id` field empty for automatic release selection:
+
+| Target | Automatic source |
+|---|---|
+| Development | Most recent successful main CI run with an available release artifact |
+| Staging | Release currently recorded in Development's Application on main |
+| Production | Release currently recorded in Staging's Application on main |
+
+Selection is handled by `scripts/select-release.py`. Development skips green
+CI runs that did not publish an image, and expired or wrong-attempt artifacts.
+The run summary displays the selected source, CI run ID and attempt.
+
+An explicit run ID remains available as an override. It uses that run's current
+attempt and still passes all release validation and environment order checks.
+It cannot promote a different release directly past the previous environment.
 
 The workflow validates that the run belongs to this repository's CI workflow,
 ran on main through a push or manual dispatch, and completed successfully.
@@ -50,6 +63,13 @@ It then opens a PR changing only the selected Application's:
 * `spec.source.targetRevision` to the release's full source commit SHA.
 * `app.image.imageRepo` and `app.image.imageDigest` Helm parameters.
 
+It also records two annotations on the selected Application:
+`release.infra-deploy/ci-run-id` and `release.infra-deploy/ci-run-attempt`.
+The next environment uses these to find the exact original CI attempt, even
+if that CI run was rerun later. The metadata artifact must still be available.
+If annotations are missing, promote the previous environment with this workflow
+or use an explicit run ID; the workflow does not guess another release.
+
 The release combines the image with the Helm chart and configuration from
 the tested commit. Promotion does not rebuild the image or merge the PR.
 
@@ -57,7 +77,9 @@ the tested commit. Promotion does not rebuild the image or merge the PR.
 
 Promote Development first, then Staging, then Production. Staging requires
 the same revision, repository and digest in Development's Application;
-Production requires the same combination in Staging's Application.
+Production requires the same combination in Staging's Application. This is
+checked again against main immediately before preparing the PR, so a changed
+source environment cannot silently substitute a different release.
 
 These checks compare desired state in Git. They do not verify Argo CD sync
 status, rollout health or live smoke tests. Check those before merging the
@@ -75,7 +97,8 @@ does not update every environment automatically.
 ## Rollback
 
 1. Find the affected Application's last known-good release in Git history.
-2. Open a PR restoring its revision, image repository and digest together.
+2. Open a PR restoring its revision, image repository, digest and CI run
+   annotations together.
 3. Review and merge the PR; Argo CD synchronizes the restored release.
 4. Verify sync status, rollout health and application behavior.
 
