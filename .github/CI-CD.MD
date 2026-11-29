@@ -28,7 +28,6 @@ Each job runs only for files it actually checks:
 | Changed files | Python tests/lint | Helm lint/render |
 |---|---|---|
 | `app/**`, `tests/**` (except Markdown) | Run | Skip |
-| `scripts/select-release.py` | Run (imported by tests) | Skip |
 | `.github/workflows/promotion.yaml` | Run (workflow scripts are tested) | Skip |
 | `helm/webapp/**` (except Markdown) | Skip | Run |
 | `.github/workflows/ci.yaml` | Run | Run |

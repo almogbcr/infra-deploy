@@ -35,7 +35,6 @@ jobs:
             python:
               - 'app/**'
               - 'tests/**'
-              - 'scripts/select-release.py'
               - '.github/workflows/ci.yaml'
               - '.github/workflows/promotion.yaml'
               - '!**/*.MD'
