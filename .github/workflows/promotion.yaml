@@ -13,8 +13,8 @@ on:
           - production
 
       ci_run_id:
-        description: Successful CI workflow run ID
-        required: true
+        description: Optional CI run ID override (leave empty for automatic selection)
+        required: false
         type: string
 
 permissions:
@@ -28,25 +28,52 @@ jobs:
       source_revision: ${{ steps.release.outputs.source_revision }}
       image_repository: ${{ steps.release.outputs.image_repository }}
       image_digest: ${{ steps.release.outputs.image_digest }}
+      ci_run_id: ${{ steps.resolve.outputs.ci_run_id }}
+      ci_run_attempt: ${{ steps.resolve.outputs.ci_run_attempt }}
     steps:
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+
+      - name: Read previous environment release
+        id: previous
+        uses: mikefarah/yq@a4330671f17776618660a419ab2531e4f4dc48b6 # v4.54.2
+        env:
+          TARGET_ENVIRONMENT: ${{ inputs.environment }}
+        with:
+          cmd: |
+            case "$TARGET_ENVIRONMENT" in
+              dev) echo '{}' ;;
+              staging) yq -o=json -I=0 '.' argocd/dev-cluster/apps/webapp-dev.yaml ;;
+              production) yq -o=json -I=0 '.' argocd/dev-cluster/apps/webapp-staging.yaml ;;
+              *) exit 1 ;;
+            esac
+
+      - name: Select CI release
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_ENVIRONMENT: ${{ inputs.environment }}
+          CI_RUN_ID: ${{ inputs.ci_run_id }}
+          PREVIOUS_APPLICATION: ${{ steps.previous.outputs.result }}
+        run: python3 scripts/select-release.py
+
       - name: Validate CI run
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          CI_RUN_ID: ${{ inputs.ci_run_id }}
+          CI_RUN_ID: ${{ steps.resolve.outputs.ci_run_id }}
+          CI_RUN_ATTEMPT: ${{ steps.resolve.outputs.ci_run_attempt }}
         run: |
-          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
-            echo "Promotion must run from main."
-            exit 1
-          fi
-
           if [[ ! "$CI_RUN_ID" =~ ^[0-9]+$ ]]; then
             echo "CI run ID must contain digits only."
             exit 1
           fi
 
           gh api \
-            "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID" \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/attempts/$CI_RUN_ATTEMPT" \
             > "$RUNNER_TEMP/ci-run.json"
 
           if ! jq -e '
@@ -66,7 +93,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          CI_RUN_ID: ${{ inputs.ci_run_id }}
+          CI_RUN_ID: ${{ steps.resolve.outputs.ci_run_id }}
         run: |
           run_attempt=$(jq -er '.run_attempt' "$RUNNER_TEMP/ci-run.json")
           gh run download "$CI_RUN_ID" \
@@ -121,6 +148,8 @@ jobs:
       SOURCE_REVISION: ${{ needs.validate.outputs.source_revision }}
       IMAGE_REPOSITORY: ${{ needs.validate.outputs.image_repository }}
       IMAGE_DIGEST: ${{ needs.validate.outputs.image_digest }}
+      CI_RUN_ID: ${{ needs.validate.outputs.ci_run_id }}
+      CI_RUN_ATTEMPT: ${{ needs.validate.outputs.ci_run_attempt }}
     steps:
       - name: Checkout main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -162,6 +191,8 @@ jobs:
             fi
 
             yq -i '
+              .metadata.annotations."release.infra-deploy/ci-run-id" = strenv(CI_RUN_ID) |
+              .metadata.annotations."release.infra-deploy/ci-run-attempt" = strenv(CI_RUN_ATTEMPT) |
               .spec.source.targetRevision = strenv(SOURCE_REVISION) |
               .spec.source.helm.parameters = (
                 (.spec.source.helm.parameters // [] |
@@ -187,7 +218,8 @@ jobs:
             Environment: ${{ inputs.environment }}
             Configuration commit: ${{ needs.validate.outputs.source_revision }}
             Image: ${{ needs.validate.outputs.image_repository }}@${{ needs.validate.outputs.image_digest }}
-            CI run: https://github.com/${{ github.repository }}/actions/runs/${{ inputs.ci_run_id }}
+            CI run: https://github.com/${{ github.repository }}/actions/runs/${{ needs.validate.outputs.ci_run_id }}
+            CI attempt: ${{ needs.validate.outputs.ci_run_attempt }}
 
             Before merging, confirm the previous environment is healthy
             and its smoke tests passed.
