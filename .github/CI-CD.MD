@@ -23,7 +23,13 @@ and unnecessary merge conflicts.
 ## CI: Build a Release
 
 CI runs on pull requests to main, pushes to main and manual dispatch.
-It runs Python tests/lint and renders the Helm chart for all environments.
+For changes containing any non-Markdown file, it runs Python tests/lint and
+renders the Helm chart for all environments. For Markdown-only changes,
+`tests` and `helm` report Skipped without installing tools or running tests.
+GitHub accepts these skipped job results for the existing required checks.
+The workflow itself still runs change detection, so checks do not stay Expected.
+If change detection fails, the required jobs fail rather than approving the PR.
+Manual CI dispatch always runs the checks.
 
 After checks pass on main, changes under `app/`, `tests/`, `helm/webapp/` or
 `.github/workflows/ci.yaml` also build an image. Markdown-only changes and
