@@ -1,6 +1,11 @@
 name: Promotion
 
 on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
   workflow_dispatch:
     inputs:
       environment:
@@ -8,7 +13,6 @@ on:
         required: true
         type: choice
         options:
-          - dev
           - staging
           - production
 
@@ -16,8 +20,41 @@ permissions:
   contents: read
   actions: read
 
+env:
+  TARGET_ENVIRONMENT: ${{ inputs.environment || 'dev' }}
+
 jobs:
+  release:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
+    runs-on: ubuntu-24.04
+    outputs:
+      available: ${{ steps.artifact.outputs.available }}
+    steps:
+      - name: Check release artifact
+        id: artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
+          TRIGGER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            artifacts=$(gh api --paginate --slurp \
+              "repos/$GITHUB_REPOSITORY/actions/runs/$TRIGGER_RUN_ID/artifacts?per_page=100")
+            available=$(jq --arg name "release-$TRIGGER_RUN_ID-$TRIGGER_RUN_ATTEMPT" \
+              'any(.[].artifacts[]; .name == $name and .expired == false)' <<< "$artifacts")
+            echo "available=$available" >> "$GITHUB_OUTPUT"
+          fi
+
   validate:
+    needs: release
+    if: needs.release.outputs.available == 'true'
     runs-on: ubuntu-24.04
     outputs:
       source_revision: ${{ steps.release.outputs.source_revision }}
@@ -36,8 +73,6 @@ jobs:
       - name: Read previous environment release
         id: previous
         uses: mikefarah/yq@a4330671f17776618660a419ab2531e4f4dc48b6 # v4.54.2
-        env:
-          TARGET_ENVIRONMENT: ${{ inputs.environment }}
         with:
           cmd: |
             case "$TARGET_ENVIRONMENT" in
@@ -52,8 +87,9 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET_ENVIRONMENT: ${{ inputs.environment }}
           PREVIOUS_APPLICATION: ${{ steps.previous.outputs.result }}
+          TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
+          TRIGGER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
           if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
             echo "Run Promotion from main." >&2
@@ -63,25 +99,9 @@ jobs:
           CI_RUN_ID=""
           run_attempt=""
           if [[ "$TARGET_ENVIRONMENT" == "dev" ]]; then
-            release_source="Latest available successful CI release"
-            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?branch=main&status=success&per_page=100" \
-              > "$RUNNER_TEMP/ci-runs.json"
-            jq -r '.workflow_runs[] |
-              select(.head_branch == "main" and .status == "completed" and .conclusion == "success" and
-              (.event == "push" or .event == "workflow_dispatch")) |
-              [.id, .run_attempt] | @tsv' "$RUNNER_TEMP/ci-runs.json" > "$RUNNER_TEMP/candidates.tsv"
-
-            while IFS=$'\t' read -r candidate attempt; do
-              artifacts=$(gh api --paginate --slurp \
-                "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/artifacts?per_page=100")
-              if jq -e --arg name "release-$candidate-$attempt" \
-                'any(.[].artifacts[]; .name == $name and .expired == false)' \
-                <<< "$artifacts" > /dev/null; then
-                CI_RUN_ID="$candidate"
-                run_attempt="$attempt"
-                break
-              fi
-            done < "$RUNNER_TEMP/candidates.tsv"
+            release_source="Successful CI release that triggered this promotion"
+            CI_RUN_ID="$TRIGGER_RUN_ID"
+            run_attempt="$TRIGGER_RUN_ATTEMPT"
           else
             release_source="Current DEV release"
             [[ "$TARGET_ENVIRONMENT" == "production" ]] && release_source="Current Staging release"
@@ -91,7 +111,7 @@ jobs:
           fi
 
           if [[ ! "$CI_RUN_ID" =~ ^[1-9][0-9]*$ || ! "$run_attempt" =~ ^[1-9][0-9]*$ ]]; then
-            echo "No release found. Run CI for DEV, or promote the previous environment first." >&2
+            echo "No release found. Build a release on main, or promote the previous environment first." >&2
             exit 1
           fi
 
@@ -155,7 +175,6 @@ jobs:
       - name: Show selected release
         shell: bash
         env:
-          TARGET_ENVIRONMENT: ${{ inputs.environment }}
           RELEASE_SOURCE: ${{ steps.resolve.outputs.release_source }}
           SHORT_REVISION: ${{ steps.release.outputs.short_revision }}
           IMAGE_TAG: ${{ steps.release.outputs.image_tag }}
@@ -175,10 +194,9 @@ jobs:
       contents: write
       pull-requests: write
     concurrency:
-      group: promotion-${{ inputs.environment }}
+      group: promotion-${{ inputs.environment || 'dev' }}
       cancel-in-progress: false
     env:
-      TARGET_ENVIRONMENT: ${{ inputs.environment }}
       SOURCE_REVISION: ${{ needs.validate.outputs.source_revision }}
       IMAGE_REPOSITORY: ${{ needs.validate.outputs.image_repository }}
       IMAGE_DIGEST: ${{ needs.validate.outputs.image_digest }}
@@ -244,16 +262,16 @@ jobs:
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           base: main
-          branch: promote-${{ inputs.environment }}-${{ github.run_id }}-${{ github.run_attempt }}
+          branch: promote-${{ env.TARGET_ENVIRONMENT }}-${{ github.run_id }}-${{ github.run_attempt }}
           add-paths: ${{ steps.update.outputs.result }}
-          commit-message: "Promote ${{ inputs.environment }} to ${{ needs.validate.outputs.source_revision }}"
-          title: "Promote ${{ inputs.environment }} to ${{ needs.validate.outputs.short_revision }}"
+          commit-message: "Promote ${{ env.TARGET_ENVIRONMENT }} to ${{ needs.validate.outputs.source_revision }}"
+          title: "Promote ${{ env.TARGET_ENVIRONMENT }} to ${{ needs.validate.outputs.short_revision }}"
           body: |
             Review the selected release before merging.
 
             | Field | Selected value |
             |---|---|
-            | Environment | ${{ inputs.environment }} |
+            | Environment | ${{ env.TARGET_ENVIRONMENT }} |
             | Version (commit) | `${{ needs.validate.outputs.short_revision }}` |
             | Image tag | `${{ needs.validate.outputs.image_repository }}:${{ needs.validate.outputs.image_tag }}` |
             | Image digest | `${{ needs.validate.outputs.image_digest }}` |

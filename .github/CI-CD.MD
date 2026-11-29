@@ -21,20 +21,23 @@ Required settings: repository variable `DOCKERHUB_USERNAME`, Actions secret
 `DOCKERHUB_TOKEN`, and permission for Actions to create PRs. Promotion currently
 allows the image repository `almogbcr/flask-app`.
 
-## Promotion: Choose an Environment
+## Promotion: DEV Automatically, Staging and Production Manually
 
-Open **Actions -> Promotion -> Run workflow**, select `main` and an environment.
-There is no run ID to look up or enter.
+After a successful main CI build, Promotion automatically opens a DEV PR
+using that exact CI run and attempt. Review and merge it to deploy to DEV.
+A CI run without a release artifact (including promotion-only changes) is
+skipped, preventing a loop. A manual CI build on main also opens a DEV PR.
 
-| Target | Selected release |
-|---|---|
-| Development | Latest successful CI run with an available release artifact |
-| Staging | Release currently recorded in Development on main |
-| Production | Release currently recorded in Staging on main |
+For Staging or Production, open **Actions -> Promotion -> Run workflow**,
+select `main` and the target environment. There is no run ID to enter.
+
+| Target | Trigger | Selected release |
+|---|---|---|
+| Development | Successful main CI build | Release from that exact CI run |
+| Staging | Manual Promotion | Release currently recorded in Development on main |
+| Production | Manual Promotion | Release currently recorded in Staging on main |
 
 The workflow uses Bash, `gh` and `jq`; there is no external selection script.
-For Development it searches the latest 100 successful main CI runs, skipping
-runs without a release artifact. If none qualifies, run CI manually on main.
 
 The workflow opens a PR changing only the selected Application. The PR and
 run summary show the version (short commit SHA), image tag and digest.
@@ -60,6 +63,24 @@ and the application before promoting further. Required checks and PR rules
 protect all of main. This solo project requires manual merge but no independent
 reviewer approval. Root Applications follow main; control-file edits therefore
 remain administrative changes that must be reviewed.
+
+## GitHub Settings
+
+Keep the main ruleset enabled with pull requests required, `tests` and `helm`
+as required GitHub Actions checks, branches up to date before merge, and
+force pushes and branch deletion blocked. No bypass actor is needed.
+This solo assignment uses zero required approving reviews; merge is manual.
+The ruleset applies to main, including all environment promotion PRs.
+
+Under **Settings -> Actions -> General -> Workflow permissions**, allow
+GitHub Actions to create and approve pull requests. Keep default workflow
+permissions read-only; the promotion job explicitly requests write access.
+The workflow creates PRs but does not approve or merge them.
+
+PRs are created with `GITHUB_TOKEN`. GitHub may require approval for their
+CI runs. Open the PR's Actions run and approve it if prompted. If checks
+remain Expected and no run exists, close and reopen the PR to trigger CI.
+Do not remove required checks or add a ruleset bypass to work around this.
 
 ## Rollback
 

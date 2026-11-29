@@ -35,8 +35,9 @@ as Helm parameters in the Application manifest.
 | Production | Pinned commit SHA | values-prod.yaml | production |
 
 Root Applications track main and synchronize the child Application manifests.
-The manual Promotion workflow updates a selected child's revision and image
-parameters through a Pull Request. Chart and configuration changes on main
+Promotion automatically opens a DEV Pull Request after a successful main CI
+build; Staging and Production promotions are manually triggered. Each PR
+updates the selected child's revision and image parameters. Chart and configuration changes on main
 reach an environment only after its pinned revision is updated.
 
 Each promoted Application records the CI run ID and attempt in

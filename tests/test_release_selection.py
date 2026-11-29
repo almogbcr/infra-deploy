@@ -10,7 +10,6 @@ import pytest
 
 WORKFLOW = Path(__file__).parents[1] / ".github/workflows/promotion.yaml"
 PREFIX = "repos/owner/repo/actions"
-RUNS = PREFIX + "/workflows/ci.yaml/runs?branch=main&status=success&per_page=100"
 
 
 def workflow_script(step):
@@ -62,7 +61,7 @@ print(json.dumps(responses[path]))
 ''')
     gh.chmod(0o755)
 
-    def invoke(responses=None, target="dev", previous=None, ref="refs/heads/main", step="Select CI release"):
+    def invoke(responses=None, target="dev", previous=None, ref="refs/heads/main", step="Select CI release", event="workflow_run", trigger_id="200", trigger_attempt="1"):
         responses_file = tmp_path / "responses.json"
         responses_file.write_text(json.dumps(responses or {}))
         output = tmp_path / "output"
@@ -70,6 +69,7 @@ print(json.dumps(responses[path]))
         env = dict(
             os.environ, PATH=str(binary) + os.pathsep + os.environ["PATH"],
             GITHUB_REF=ref, GITHUB_REPOSITORY="owner/repo", TARGET_ENVIRONMENT=target,
+            GITHUB_EVENT_NAME=event, TRIGGER_RUN_ID=trigger_id, TRIGGER_RUN_ATTEMPT=trigger_attempt,
             PREVIOUS_APPLICATION=json.dumps(previous or {}), CI_RUN_ID="200", CI_RUN_ATTEMPT="1",
             RUNNER_TEMP=str(tmp_path), GITHUB_OUTPUT=str(output),
             MOCK_RESPONSES=str(responses_file), MOCK_CALLS=str(calls),
@@ -84,39 +84,42 @@ print(json.dumps(responses[path]))
     return invoke
 
 
-def test_dev_skips_checks_without_release(select):
-    result, values, _ = select({
-        RUNS: {"workflow_runs": [run_record(300), run_record(200, run_attempt=2)]},
-        PREFIX + "/runs/300/artifacts?per_page=100": [{"artifacts": []}],
-        PREFIX + "/runs/200/artifacts?per_page=100": [{"artifacts": [{"name": "release-200-2", "expired": False}]}],
-    })
+def test_dev_selects_exact_triggering_run_and_attempt(select):
+    result, values, calls = select(trigger_id="123", trigger_attempt="2")
     assert result.returncode == 0, result.stderr
-    assert values["ci_run_id"] == "200"
+    assert values["ci_run_id"] == "123"
     assert values["ci_run_attempt"] == "2"
+    assert calls == ""
 
 
-@pytest.mark.parametrize("artifact", [
-    {"name": "release-200-1", "expired": True},
-    {"name": "release-200-2", "expired": False},
+@pytest.mark.parametrize("artifact,available", [
+    (None, "false"),
+    ({"name": "release-200-1", "expired": False}, "true"),
+    ({"name": "release-200-1", "expired": True}, "false"),
+    ({"name": "release-200-2", "expired": False}, "false"),
 ])
-def test_expired_or_wrong_attempt_is_not_selected(select, artifact):
+def test_auto_promotion_only_for_matching_release_artifact(select, artifact, available):
     result, values, _ = select({
-        RUNS: {"workflow_runs": [run_record()]},
-        PREFIX + "/runs/200/artifacts?per_page=100": [{"artifacts": [artifact]}],
-    })
-    assert result.returncode != 0
-    assert values == {}
+        PREFIX + "/runs/200/artifacts?per_page=100": [
+            {"artifacts": []}, {"artifacts": [artifact] if artifact else []},
+        ],
+    }, step="Check release artifact")
+    assert result.returncode == 0, result.stderr
+    assert values["available"] == available
 
 
-@pytest.mark.parametrize("changes", [
-    {"head_branch": "feature"}, {"event": "pull_request"},
-    {"status": "in_progress"}, {"conclusion": "failure"},
-])
-def test_ineligible_run_is_rejected(select, changes):
-    result, values, calls = select({RUNS: {"workflow_runs": [run_record(**changes)]}})
+def test_manual_promotion_does_not_need_trigger_artifact(select):
+    result, values, calls = select(step="Check release artifact", event="workflow_dispatch")
+    assert result.returncode == 0, result.stderr
+    assert values["available"] == "true"
+    assert calls == ""
+
+
+def test_dev_missing_trigger_does_not_fall_back_to_latest(select):
+    result, values, calls = select(trigger_id="", trigger_attempt="")
     assert result.returncode != 0
     assert values == {}
-    assert "/artifacts" not in calls
+    assert calls == ""
 
 
 @pytest.mark.parametrize("target", ["staging", "production"])
@@ -139,22 +142,12 @@ def test_missing_previous_record_does_not_fall_back_to_latest(select):
     assert calls == ""
 
 
-def test_api_error_does_not_select_another_release(select):
-    result, values, _ = select({RUNS: None})
+def test_artifact_api_error_fails_closed(select):
+    result, values, _ = select({
+        PREFIX + "/runs/200/artifacts?per_page=100": None,
+    }, step="Check release artifact")
     assert result.returncode != 0
     assert values == {}
-
-
-def test_artifact_pagination(select):
-    result, values, _ = select({
-        RUNS: {"workflow_runs": [run_record()]},
-        PREFIX + "/runs/200/artifacts?per_page=100": [
-            {"artifacts": []},
-            {"artifacts": [{"name": "release-200-1", "expired": False}]},
-        ],
-    })
-    assert result.returncode == 0, result.stderr
-    assert values["ci_run_id"] == "200"
 
 
 def test_feature_branch_is_rejected_before_api_access(select):
